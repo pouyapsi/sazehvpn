@@ -75,13 +75,15 @@ class SazehVpnService : VpnService() {
 
         push(Status("CONNECTING", "", -1, 0, 0))
 
-        val eng = MultiProtocolEngine(profile) { msg ->
-            activeProtocol = eng?.activeProto?.displayName ?: ""
-            latencyMs      = eng?.latencyMs ?: -1L
+        // Create engine first, then set listener to avoid forward reference
+        val eng = MultiProtocolEngine(profile)
+        engine = eng
+        eng.setStatusListener { msg ->
+            activeProtocol = engine?.activeProto?.displayName ?: ""
+            latencyMs      = engine?.latencyMs ?: -1L
             updateNotif(msg)
             push(Status("CONNECTING", activeProtocol, latencyMs, bytesUp, bytesDown))
         }
-        engine = eng
 
         if (!eng.connect()) {
             push(Status("DISCONNECTED", "", -1, 0, 0))
