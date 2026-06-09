@@ -3,7 +3,7 @@ name: Build SazehVPN APK
 on:
   push:
     branches: [ main, master ]
-  workflow_dispatch:   # manual trigger from GitHub UI
+  workflow_dispatch:
 
 jobs:
   build:
@@ -19,26 +19,28 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Accept SDK Licenses
+        run: yes | sdkmanager --licenses || true
+
+      - name: Install Build Tools
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
-
-      - name: Build Release APK (unsigned)
-        run: ./gradlew assembleRelease
+        run: gradle assembleDebug
+        env:
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: SazehVPN-debug
           path: app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Upload Release APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: SazehVPN-release
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
