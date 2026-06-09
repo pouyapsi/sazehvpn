@@ -9,26 +9,20 @@ import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.HmacKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-/**
- * SazehVPN Crypto — AES-256-GCM + X25519 ECDH key exchange
- */
 object SazehCrypto {
 
     private const val NONCE = 12
     private const val TAG   = 128
     private const val KEY   = 32
 
-    // ── Key pair ──────────────────────────────────────────────────────────────
-
     class KeyPair internal constructor(
         val publicBytes: ByteArray,
         private val privateKey: java.security.PrivateKey,
     ) {
         fun deriveSharedKey(peerPub: ByteArray): ByteArray {
-            val kf  = KeyFactory.getInstance("XDH")
+            val kf   = KeyFactory.getInstance("XDH")
             val spec = java.security.spec.XECPublicKeySpec(
                 java.security.AlgorithmParameters.getInstance("XDH").apply {
                     init(java.security.spec.NamedParameterSpec("X25519"))
@@ -46,12 +40,9 @@ object SazehCrypto {
         val kpg = KeyPairGenerator.getInstance("XDH")
         kpg.initialize(java.security.spec.NamedParameterSpec("X25519"))
         val kp = kpg.generateKeyPair()
-        // Raw 32-byte X25519 public key is the last 32 bytes of the SubjectPublicKeyInfo
         val rawPub = kp.public.encoded.takeLast(32).toByteArray()
         return KeyPair(rawPub, kp.private)
     }
-
-    // ── Symmetric encrypt / decrypt ───────────────────────────────────────────
 
     fun encrypt(key: ByteArray, plain: ByteArray): ByteArray {
         val nonce = ByteArray(NONCE).also { SecureRandom().nextBytes(it) }
@@ -68,8 +59,6 @@ object SazehCrypto {
         return c.doFinal(data, NONCE, data.size - NONCE)
     }
 
-    // ── Frame helpers ─────────────────────────────────────────────────────────
-
     fun packFrame(data: ByteArray): ByteArray {
         val n = data.size
         return byteArrayOf(
@@ -80,8 +69,6 @@ object SazehCrypto {
     fun readFrameLen(h: ByteArray): Int =
         ((h[0].toInt() and 0xFF) shl 24) or ((h[1].toInt() and 0xFF) shl 16) or
         ((h[2].toInt() and 0xFF) shl 8)  or  (h[3].toInt() and 0xFF)
-
-    // ── HKDF-SHA256 ───────────────────────────────────────────────────────────
 
     private fun hkdf(ikm: ByteArray, info: ByteArray, len: Int = KEY): ByteArray {
         val prk = hmac(ByteArray(32), ikm)
@@ -94,13 +81,14 @@ object SazehCrypto {
         return out
     }
 
-    private fun hmac(key: ByteArray, data: ByteArray): ByteArray =
-        Mac.getInstance("HmacSHA256").also {
-            it.init(SecretKeySpec(key.ifEmpty { ByteArray(32) }, "HmacSHA256"))
-        }.doFinal(data)
+    // Fix: use explicit check instead of ifEmpty (ByteArray is not a Collection)
+    private fun hmac(key: ByteArray, data: ByteArray): ByteArray {
+        val effectiveKey = if (key.isEmpty()) ByteArray(32) else key
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(effectiveKey, "HmacSHA256"))
+        return mac.doFinal(data)
+    }
 }
-
-// ─── InputStream helper ───────────────────────────────────────────────────────
 
 fun InputStream.readExact(n: Int): ByteArray {
     val buf = ByteArray(n); var off = 0
