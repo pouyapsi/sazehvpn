@@ -35,23 +35,27 @@ class V1Tunnel : Tunnel {
     private lateinit var ins: InputStream
     private lateinit var outs: OutputStream
 
-    override suspend fun connect(ep: ServerEndpoint, timeoutMs: Int) = withContext(Dispatchers.IO) {
+    override suspend fun connect(ep: ServerEndpoint, timeoutMs: Int): Unit = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
         val s = Socket().also { it.connect(InetSocketAddress(ep.host, ep.port), timeoutMs) }
         s.soTimeout = 30_000; sock = s
         ins = s.getInputStream(); outs = s.getOutputStream()
         doHandshake()
-        latencyMs = System.currentTimeMillis() - t0; isAlive = true
-        Log.i(TAG, "V1 connected in ${latencyMs}ms → ${ep.maskedHost}:${ep.port}")
+        latencyMs = System.currentTimeMillis() - t0
+        isAlive = true
+        Log.i(TAG, "V1 connected in ${latencyMs}ms")
     }
 
-    override suspend fun send(data: ByteArray) = withContext(Dispatchers.IO) {
-        outs.write(SazehCrypto.packFrame(SazehCrypto.encrypt(key!!, data))); outs.flush()
+    override suspend fun send(data: ByteArray): Unit = withContext(Dispatchers.IO) {
+        outs.write(SazehCrypto.packFrame(SazehCrypto.encrypt(key!!, data)))
+        outs.flush()
     }
+
     override suspend fun recv(): ByteArray = withContext(Dispatchers.IO) {
         val h = ins.readExact(4)
         SazehCrypto.decrypt(key!!, ins.readExact(SazehCrypto.readFrameLen(h)))
     }
+
     override fun close() { isAlive = false; runCatching { sock?.close() } }
 
     private fun doHandshake() {
@@ -77,7 +81,7 @@ class TlsTunnel : Tunnel {
     private lateinit var ins: InputStream
     private lateinit var outs: OutputStream
 
-    override suspend fun connect(ep: ServerEndpoint, timeoutMs: Int) = withContext(Dispatchers.IO) {
+    override suspend fun connect(ep: ServerEndpoint, timeoutMs: Int): Unit = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
         val s = (factory.createSocket() as javax.net.ssl.SSLSocket).also {
@@ -88,17 +92,21 @@ class TlsTunnel : Tunnel {
         }
         sock = s; ins = s.getInputStream(); outs = s.getOutputStream()
         doHandshake()
-        latencyMs = System.currentTimeMillis() - t0; isAlive = true
-        Log.i(TAG, "TLS connected in ${latencyMs}ms → ${ep.maskedHost}:${ep.port}")
+        latencyMs = System.currentTimeMillis() - t0
+        isAlive = true
+        Log.i(TAG, "TLS connected in ${latencyMs}ms")
     }
 
-    override suspend fun send(data: ByteArray) = withContext(Dispatchers.IO) {
-        outs.write(SazehCrypto.packFrame(SazehCrypto.encrypt(key!!, data))); outs.flush()
+    override suspend fun send(data: ByteArray): Unit = withContext(Dispatchers.IO) {
+        outs.write(SazehCrypto.packFrame(SazehCrypto.encrypt(key!!, data)))
+        outs.flush()
     }
+
     override suspend fun recv(): ByteArray = withContext(Dispatchers.IO) {
         val h = ins.readExact(4)
         SazehCrypto.decrypt(key!!, ins.readExact(SazehCrypto.readFrameLen(h)))
     }
+
     override fun close() { isAlive = false; runCatching { sock?.close() } }
 
     private fun doHandshake() {
@@ -123,23 +131,27 @@ class HttpTunnel : Tunnel {
     private lateinit var ins: InputStream
     private lateinit var outs: OutputStream
 
-    override suspend fun connect(ep: ServerEndpoint, timeoutMs: Int) = withContext(Dispatchers.IO) {
+    override suspend fun connect(ep: ServerEndpoint, timeoutMs: Int): Unit = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
         val s = Socket().also { it.connect(InetSocketAddress(ep.host, ep.port), timeoutMs) }
         s.soTimeout = 30_000; sock = s
         ins = s.getInputStream(); outs = s.getOutputStream()
         doHttpUpgrade(ep.host)
-        latencyMs = System.currentTimeMillis() - t0; isAlive = true
-        Log.i(TAG, "HTTP connected in ${latencyMs}ms → ${ep.maskedHost}:${ep.port}")
+        latencyMs = System.currentTimeMillis() - t0
+        isAlive = true
+        Log.i(TAG, "HTTP connected in ${latencyMs}ms")
     }
 
-    override suspend fun send(data: ByteArray) = withContext(Dispatchers.IO) {
-        outs.write(SazehCrypto.packFrame(SazehCrypto.encrypt(key!!, data))); outs.flush()
+    override suspend fun send(data: ByteArray): Unit = withContext(Dispatchers.IO) {
+        outs.write(SazehCrypto.packFrame(SazehCrypto.encrypt(key!!, data)))
+        outs.flush()
     }
+
     override suspend fun recv(): ByteArray = withContext(Dispatchers.IO) {
         val h = ins.readExact(4)
         SazehCrypto.decrypt(key!!, ins.readExact(SazehCrypto.readFrameLen(h)))
     }
+
     override fun close() { isAlive = false; runCatching { sock?.close() } }
 
     private fun doHttpUpgrade(host: String) {
@@ -149,8 +161,6 @@ class HttpTunnel : Tunnel {
                   "Connection: Upgrade\r\nSec-WebSocket-Key: $pub\r\n" +
                   "Sec-WebSocket-Version: 13\r\n\r\n"
         outs.write(req.toByteArray(Charsets.US_ASCII)); outs.flush()
-
-        // Read HTTP response headers
         val sb = StringBuilder()
         while (true) {
             val b = ins.read(); if (b == -1) error("Connection closed during upgrade")
@@ -168,13 +178,9 @@ class HttpTunnel : Tunnel {
 
 // ─── Smart Multi-Protocol Engine ─────────────────────────────────────────────
 
-/**
- * Races all endpoints in parallel. Uses the fastest winner.
- * Automatically fails over to the next best if the active tunnel dies.
- */
 class MultiProtocolEngine(
     private val profile: VpnProfile,
-    private val onStatus: (String) -> Unit = {},
+    private var onStatus: (String) -> Unit = {},
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var active: Tunnel? = null
@@ -184,12 +190,13 @@ class MultiProtocolEngine(
     val activeProto  get() = active?.protocol
     val latencyMs    get() = active?.latencyMs ?: -1L
 
+    fun setStatusListener(listener: (String) -> Unit) { onStatus = listener }
+
     suspend fun connect(): Boolean {
         val endpoints = profile.endpoints.sortedByDescending { it.weight }
         if (endpoints.isEmpty()) { onStatus("No endpoints"); return false }
-        onStatus("Racing ${endpoints.size} endpoint(s)…")
+        onStatus("Racing ${endpoints.size} endpoint(s)...")
 
-        // Launch all connection attempts in parallel
         val jobs = endpoints.map { ep ->
             scope.async {
                 val tunnel = makeTunnel(ep.protocol)
@@ -200,7 +207,6 @@ class MultiProtocolEngine(
             }
         }
 
-        // Wait up to 10s for the first success
         var winner: Tunnel? = null
         withTimeoutOrNull(10_000L) {
             for (job in jobs) {
@@ -208,9 +214,8 @@ class MultiProtocolEngine(
                 if (result != null) { winner = result; break }
             }
         }
-        // Cancel remaining and close losing tunnels
         jobs.forEach { if (!it.isCompleted) it.cancel() }
-        jobs.filter { it.isCompleted }.mapNotNull { it.getCompleted() }
+        jobs.filter { it.isCompleted }.mapNotNull { runCatching { it.getCompleted() }.getOrNull() }
             .filter { it !== winner }.forEach { it.close() }
 
         if (winner == null) { onStatus("All protocols failed"); return false }
@@ -221,9 +226,7 @@ class MultiProtocolEngine(
         return true
     }
 
-    suspend fun send(data: ByteArray) {
-        active?.send(data) ?: error("Not connected")
-    }
+    suspend fun send(data: ByteArray) { active?.send(data) ?: error("Not connected") }
 
     suspend fun recv(): ByteArray = active?.recv() ?: ByteArray(0)
 
@@ -238,7 +241,7 @@ class MultiProtocolEngine(
             while (isActive) {
                 delay(30_000)
                 if (active?.isAlive == false) {
-                    onStatus("Tunnel dead — failing over…")
+                    onStatus("Tunnel dead - failing over...")
                     failover()
                 }
             }
@@ -255,13 +258,11 @@ class MultiProtocolEngine(
             try {
                 t.connect(ep, 6_000)
                 active = t
-                onStatus("Failover → ${t.protocol.displayName} (${t.latencyMs}ms)")
+                onStatus("Failover to ${t.protocol.displayName} (${t.latencyMs}ms)")
                 return
-            } catch (e: Exception) {
-                t.close()
-            }
+            } catch (e: Exception) { t.close() }
         }
-        onStatus("Failover failed — all endpoints unreachable")
+        onStatus("Failover failed - all endpoints unreachable")
     }
 
     private fun makeTunnel(p: Protocol): Tunnel = when (p) {
