@@ -16,27 +16,29 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var cfg: ConfigManager
 
-    // Views
-    private lateinit var tvStatus:    TextView
-    private lateinit var tvProtocol:  TextView
-    private lateinit var tvPing:      TextView
-    private lateinit var tvUp:        TextView
-    private lateinit var tvDown:      TextView
-    private lateinit var tvServer:    TextView
-    private lateinit var btnConnect:  Button
-    private lateinit var spinner:     Spinner
-    private lateinit var btnImport:   Button
-    private lateinit var btnDelete:   Button
-    private lateinit var progress:    ProgressBar
+    private lateinit var tvStatus:   TextView
+    private lateinit var tvProtocol: TextView
+    private lateinit var tvPing:     TextView
+    private lateinit var tvUp:       TextView
+    private lateinit var tvDown:     TextView
+    private lateinit var tvServer:   TextView
+    private lateinit var btnConnect: Button
+    private lateinit var spinner:    Spinner
+    private lateinit var btnImport:  Button
+    private lateinit var btnDelete:  Button
+    private lateinit var progress:   ProgressBar
 
     private val fmt = DecimalFormat("#.##")
 
-    // VPN permission
+    // VPN permission result
     private val vpnPerm = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { if (it.resultCode == Activity.RESULT_OK) startVpn() else toast("VPN permission denied") }
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) startVpn()
+        else showError("VPN permission was denied.\nPlease grant permission to use SazehVPN.")
+    }
 
-    // File picker
+    // File picker result
     private val filePicker = registerForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri -> uri?.let { importConfig(it) } }
@@ -53,8 +55,14 @@ class MainActivity : AppCompatActivity() {
         listenStatus()
         syncUi()
 
-        // Handle .svpn file opened via Files app
+        // Handle .svpn file opened from Files app
         if (intent?.action == Intent.ACTION_VIEW) intent.data?.let { importConfig(it) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        listenStatus()          // re-attach callback after coming back to foreground
+        syncUi()
     }
 
     // ── Views ─────────────────────────────────────────────────────────────────
@@ -73,7 +81,7 @@ class MainActivity : AppCompatActivity() {
         progress   = findViewById(R.id.progress_bar)
     }
 
-    // ── Profile spinner ───────────────────────────────────────────────────────
+    // ── Spinner ───────────────────────────────────────────────────────────────
 
     private fun setupSpinner() {
         refreshSpinner()
@@ -87,7 +95,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshSpinner() {
-        val names = cfg.profiles.map { it.name }
+        val names = if (cfg.profiles.isEmpty()) listOf("No profile — tap Import")
+                    else cfg.profiles.map { it.name }
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, names).also {
             it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         }
@@ -96,10 +105,14 @@ class MainActivity : AppCompatActivity() {
         updateServerLabel()
     }
 
-    /** Always shows masked hostnames — never raw IPs */
     private fun updateServerLabel() {
         val p = cfg.activeProfile
-        if (p == null) { tvServer.text = "No profile"; return }
+        if (p == null) {
+            tvServer.text = "No config imported yet"
+            btnConnect.isEnabled = false
+            return
+        }
+        btnConnect.isEnabled = true
         tvServer.text = p.endpoints.joinToString("  ·  ") {
             "${it.maskedHost}:${it.port} [${it.protocol.tag}]"
         }
@@ -111,16 +124,19 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             val bytes = contentResolver.openInputStream(uri)?.readBytes()
                 ?: error("Cannot read file")
-            val name  = uri.lastPathSegment ?: ""
-            val profile = cfg.importFromBytes(bytes, isSvpn = name.endsWith(".svpn"))
+            val name    = uri.lastPathSegment ?: ""
+            val isSvpn  = name.endsWith(".svpn", ignoreCase = true)
+            val profile = cfg.importFromBytes(bytes, isSvpn = isSvpn)
             cfg.activeProfileId = profile.id
             refreshSpinner()
-            toast("Imported: ${profile.name} (${profile.endpoints.size} endpoints)")
-        }.onFailure {
             AlertDialog.Builder(this)
-                .setTitle("Import Failed")
-                .setMessage(it.message)
-                .setPositiveButton("OK", null).show()
+                .setTitle("Config Imported")
+                .setMessage("Profile \"${profile.name}\" loaded successfully.\n" +
+                            "${profile.endpoints.size} endpoint(s) ready.\n\nTap CONNECT to start.")
+                .setPositiveButton("OK", null)
+                .show()
+        }.onFailure {
+            showError("Import failed:\n${it.message}\n\nMake sure the file is a valid .svpn or .json config.")
         }
     }
 
@@ -137,9 +153,12 @@ class MainActivity : AppCompatActivity() {
     // ── VPN connect / disconnect ──────────────────────────────────────────────
 
     private fun requestVpn() {
-        if (cfg.activeProfile == null) { toast("Import a config first"); return }
-        val i = VpnService.prepare(this)
-        if (i != null) vpnPerm.launch(i) else startVpn()
+        if (cfg.activeProfile == null) {
+            showError("No config imported.\n\nTap the IMPORT button to load a .svpn config file.")
+            return
+        }
+        val intent = VpnService.prepare(this)
+        if (intent != null) vpnPerm.launch(intent) else startVpn()
     }
 
     private fun startVpn() {
@@ -166,6 +185,11 @@ class MainActivity : AppCompatActivity() {
                 tvPing.text     = if (s.latencyMs >= 0) "${s.latencyMs} ms" else "—"
                 tvUp.text       = fmtBytes(s.bytesUp)
                 tvDown.text     = fmtBytes(s.bytesDown)
+
+                // Show error dialog when connection fails
+                if (s.state == "DISCONNECTED" && s.errorMsg.isNotEmpty()) {
+                    showError("Connection failed:\n\n${s.errorMsg}")
+                }
             }
         }
     }
@@ -178,6 +202,7 @@ class MainActivity : AppCompatActivity() {
                 btnConnect.text = "DISCONNECT"
                 btnConnect.backgroundTintList = getColorStateList(R.color.danger)
                 progress.visibility = View.GONE
+                btnConnect.isEnabled = true
             }
             "CONNECTING" -> {
                 tvStatus.text = "CONNECTING…"
@@ -185,6 +210,7 @@ class MainActivity : AppCompatActivity() {
                 btnConnect.text = "CANCEL"
                 btnConnect.backgroundTintList = getColorStateList(R.color.surface2)
                 progress.visibility = View.VISIBLE
+                btnConnect.isEnabled = true
             }
             "DISCONNECTED" -> {
                 tvStatus.text = "DISCONNECTED"
@@ -194,21 +220,29 @@ class MainActivity : AppCompatActivity() {
                 progress.visibility = View.GONE
                 tvProtocol.text = "—"; tvPing.text = "—"
                 tvUp.text = "0 B"; tvDown.text = "0 B"
+                updateServerLabel()
             }
         }
     }
 
     private fun syncUi() {
         if (SazehVpnService.isRunning) setUiState("CONNECTED")
+        else setUiState("DISCONNECTED")
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private fun showError(msg: String) {
+        AlertDialog.Builder(this)
+            .setTitle("SazehVPN")
+            .setMessage(msg)
+            .setPositiveButton("OK", null)
+            .show()
+    }
 
     private fun fmtBytes(b: Long) = when {
         b < 1024        -> "$b B"
         b < 1024 * 1024 -> "${fmt.format(b / 1024.0)} KB"
         else            -> "${fmt.format(b / 1_048_576.0)} MB"
     }
-
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 }
