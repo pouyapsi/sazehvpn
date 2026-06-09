@@ -37,6 +37,7 @@ class SazehVpnService : VpnService() {
             val latencyMs: Long,
             val bytesUp: Long,
             val bytesDown: Long,
+            val errorMsg: String = "",
         )
     }
 
@@ -86,7 +87,8 @@ class SazehVpnService : VpnService() {
         }
 
         if (!eng.connect()) {
-            push(Status("DISCONNECTED", "", -1, 0, 0))
+            val err = "Could not connect to any server endpoint.\nCheck that the server is running and the config is correct."
+            push(Status("DISCONNECTED", "", -1, 0, 0, err))
             updateNotif("Connection failed"); stopSelf(); return
         }
 
@@ -104,7 +106,8 @@ class SazehVpnService : VpnService() {
             .establish()
 
         if (tun == null) {
-            push(Status("DISCONNECTED", "", -1, 0, 0))
+            val err = "Failed to establish VPN tunnel (TUN interface error).\nTry restarting the app."
+            push(Status("DISCONNECTED", "", -1, 0, 0, err))
             updateNotif("TUN interface failed"); eng.disconnect(); stopSelf(); return
         }
 
